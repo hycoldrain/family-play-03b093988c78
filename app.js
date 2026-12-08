@@ -312,7 +312,8 @@
     if (!view) return;
     const stamp = ++viewStamp;
     const {files, session, game}=view;
-    const done = (await Promise.all(files.map(([,file])=>session.assets.has(file.blob)))).filter(Boolean).length;
+    const present = await session.assets.inventory();
+    const done = files.filter(([,file])=>present.has(file.blob)).length;
     const available = await session.assets.available();
     if (stamp!==viewStamp || selectedDownload!==view) return;
     const total = files.length;
@@ -349,18 +350,21 @@
     session.failures.delete(game.id);
     paintDownload();
     let cursor=0, failed=false;
+    const present=await session.assets.inventory();
     async function downloadNext() {
       while(library===session && cursor<files.length) {
         const [name,file]=files[cursor++];
-        if(await session.assets.has(file.blob)) continue;
+        if(present.has(file.blob)) continue;
         try {
           await session.vault.bytes(name);
-          if(!await session.assets.has(file.blob)) failed=true;
         } catch { failed=true; }
       }
     }
-    try { await Promise.all([downloadNext(),downloadNext(),downloadNext()]); }
-    finally {
+    try {
+      await Promise.all([downloadNext(),downloadNext(),downloadNext()]);
+      const results=await session.assets.inventory();
+      if(files.some(([,file])=>!results.has(file.blob))) failed=true;
+    } finally {
       session.downloads.delete(game.id);
       if(failed) session.failures.add(game.id);
       paintDownload();
