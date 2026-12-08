@@ -7,8 +7,9 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#104d57">
   <title>家庭游戏室</title>
-  <link rel="stylesheet" href="./gate.css">
-  <script src="./app.js" defer></script>
+  <link rel="stylesheet" href="./gate.css?v=2">
+  <script src="./web-game.js?v=2" defer></script>
+  <script src="./app.js?v=2" defer></script>
 </head>
 <body>
   <main id="family-gate">
@@ -18,14 +19,34 @@
       <label class="field-label" for="family-password">家庭口令</label>
       <input type="password" id="family-password" required autocomplete="current-password" autocapitalize="none" spellcheck="false">
       <label class="remember"><input type="checkbox" id="family-remember">在这台设备上记住我</label>
-      <button id="family-enter" type="submit">进入游戏</button>
+      <button id="family-enter" type="submit">进入游戏大厅</button>
       <p id="family-status" role="status" aria-live="polite"></p>
       <noscript>请在支持 JavaScript 的浏览器中打开此页面。</noscript>
     </form>
   </main>
   <section id="family-room" hidden>
-    <div class="room-bar"><span id="family-device-note" role="status"></span><button type="button" id="family-lock">退出并锁定</button></div>
-    <div id="family-stage"></div>
+    <header class="room-bar">
+      <span class="room-name"><i aria-hidden="true"></i>家庭游戏室</span>
+      <button type="button" id="family-back" hidden>‹ 返回大厅</button>
+      <span class="room-space"></span>
+      <div class="default-controls">
+        <button type="button" id="family-default" aria-pressed="false" title="在这台设备上，下次解锁时直接进入这个游戏" hidden>设为默认游戏</button>
+        <label id="family-default-more" title="选择下次打开的游戏" hidden>
+          <span aria-hidden="true">▾</span>
+          <select id="family-default-choice" aria-label="选择下次打开的游戏"></select>
+        </label>
+      </div>
+      <button type="button" id="family-lock">退出并锁定</button>
+    </header>
+    <span id="family-device-note" role="status"></span>
+    <main id="family-lobby" hidden>
+      <div class="shelf">
+        <h1 id="library-heading" tabindex="-1">今天想玩什么？</h1>
+        <div id="family-library"></div>
+        <p id="library-status" role="status" aria-live="polite"></p>
+      </div>
+    </main>
+    <div id="family-stage" hidden></div>
   </section>
 </body>
 </html>

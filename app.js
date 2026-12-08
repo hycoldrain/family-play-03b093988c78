@@ -6,7 +6,11 @@
   const decoder = new TextDecoder();
   const status = $('family-status');
   const password = $('family-password');
-  let currentVault = null;
+  const defaultButton = $('family-default');
+  const defaultChoice = $('family-default-choice');
+  const preferenceKey = 'family-default-v1:'+root.pathname;
+  let library = null;
+  let currentGame = null;
   let working = false;
   let savedStore;
   let config;
@@ -94,7 +98,7 @@
       return inflight.get(name);
     }
     return {
-      load,ready:name=>urls.get(name)||null,files,objectUrl,
+      bytes,load,ready:name=>urls.get(name)||null,files,objectUrl,
       async text(name){return decoder.decode(await bytes(name));},
       dispose(){
         controller.abort();
@@ -108,16 +112,16 @@
     if(u.origin!==root.origin || !u.pathname.startsWith(root.pathname)) throw new Error('unexpected game resource');
     return decodeURIComponent(u.pathname.slice(root.pathname.length));
   }
-  async function makeDocument(vault){
-    const page=new DOMParser().parseFromString(await vault.text('index.html'),'text/html');
+  async function makeDocument(vault,entry){
+    const page=new DOMParser().parseFromString(await vault.text(entry),'text/html');
     const scripts=Array.from(page.querySelectorAll('script[src]'));
     const styles=Array.from(page.querySelectorAll('link[rel="stylesheet"]'));
     await Promise.all([
       ...Object.keys(vault.files).filter(name=>vault.files[name].mime.startsWith('image/')).map(vault.load),
-      ...scripts.map(async script=>{script.src=await vault.load(gamePath(script.getAttribute('src')));})
+      ...scripts.map(async script=>{script.src=await vault.load(gamePath(script.getAttribute('src'),entry));})
     ]);
     await Promise.all(styles.map(async link=>{
-      const name=gamePath(link.getAttribute('href'));
+      const name=gamePath(link.getAttribute('href'),entry);
       const css=(await vault.text(name)).replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/g,(_all,_quote,href)=>{
         const url=vault.ready(gamePath(href.trim(),name));
         if(!url) throw new Error('missing image');
@@ -127,33 +131,187 @@
     }));
     return '<!doctype html>\n'+page.documentElement.outerHTML;
   }
-  function closeGame(){
-    const frame=$('family-game');
-    if(frame){
-      const voice=frame.contentWindow && frame.contentWindow.ElementVoice;
-      if(voice && typeof voice.dispose==='function') voice.dispose();
-      frame.remove();
+  function stopGame(){
+    const run=currentGame;
+    currentGame=null;
+    if(!run) return;
+    run.controller.abort();
+    const frame=run.stage.querySelector('iframe');
+    try{
+      if(frame && run.game.kind!=='web'){
+        const voice=frame.contentWindow && frame.contentWindow.ElementVoice;
+        if(voice && typeof voice.dispose==='function') voice.dispose();
+      }
+      if(run.cleanup) run.cleanup();
+    }catch{
+      // A game that has already torn down its own runtime can still be left safely.
+    }finally{
+      run.stage.remove();
+      delete window.familyAssets;
+      run.vault.dispose();
     }
-    delete window.familyAssets;
-    if(currentVault) currentVault.dispose();
-    currentVault=null;
+  }
+  function readDefault(){
+    try{return localStorage.getItem(preferenceKey);}catch{return null;}
+  }
+  function writeDefault(token){
+    try{
+      if(token) localStorage.setItem(preferenceKey,token);
+      else localStorage.removeItem(preferenceKey);
+      return true;
+    }catch{return false;}
+  }
+  function updateDefaultButton(){
+    const token=readDefault();
+    let defaultId='';
+    if(library) for(const [id,value] of library.tokens) if(value===token) defaultId=id;
+    const selected=Boolean(currentGame && currentGame.game.id===defaultId);
+    defaultButton.setAttribute('aria-pressed',String(selected));
+    defaultButton.textContent=selected?'取消默认游戏':'设为默认游戏';
+    defaultChoice.value=defaultId;
+  }
+  function savePreference(token){
+    if(!writeDefault(token)) $('family-device-note').textContent='这台设备暂时无法保存默认游戏。';
+    updateDefaultButton();
+  }
+  function lockRoom(){
+    stopGame();
+    if(library) library.vault.dispose();
+    library=null;
+    $('family-library').replaceChildren();
+    $('library-status').textContent='';
+    $('family-device-note').textContent='';
+    $('family-lobby').hidden=true;
+    $('family-stage').hidden=true;
+    $('family-back').hidden=true;
+    defaultButton.hidden=true;
+    $('family-default-more').hidden=true;
+    defaultChoice.replaceChildren();
     $('family-room').hidden=true;
     $('family-gate').hidden=false;
   }
-  function mount(html){
+  function mount(html,run){
     return new Promise((resolve,reject)=>{
       const frame=document.createElement('iframe');
       frame.id='family-game';
-      frame.title='家庭游戏';
+      frame.title=run.game.title;
       frame.allow='autoplay';
+      const cancel=()=>reject(new Error('Game launch cancelled'));
+      run.controller.signal.addEventListener('abort',cancel,{once:true});
       frame.onload=()=>{
+        run.controller.signal.removeEventListener('abort',cancel);
         const check=frame.contentDocument && frame.contentDocument.getElementById('launch-notice');
         if(check && check.hidden) resolve();
         else reject(new Error('game startup failed'));
       };
       frame.srcdoc=html;
-      $('family-stage').append(frame);
+      run.stage.append(frame);
     });
+  }
+
+  function showLobby(){
+    const last=currentGame && currentGame.button;
+    stopGame();
+    $('family-room').classList.remove('in-game');
+    $('family-stage').hidden=true;
+    $('family-back').hidden=true;
+    defaultButton.hidden=true;
+    $('family-default-more').hidden=true;
+    $('family-lobby').hidden=false;
+    if(last && last.isConnected) last.focus();
+    else $('library-heading').focus();
+  }
+  async function launch(game,button){
+    if(currentGame || !library) return;
+    const files={};
+    const prefix=game.kind==='web'?'games/'+game.id+'/':'';
+    for(const [name,item] of Object.entries(library.files)){
+      if(prefix ? name.startsWith(prefix) : !name.startsWith('games/')) files[name]=item;
+    }
+    const stage=document.createElement('div');
+    stage.className='active-stage';
+    const loading=document.createElement('p');
+    loading.className='stage-loading';
+    loading.setAttribute('role','status');
+    loading.textContent='正在打开游戏…';
+    stage.append(loading);
+    const vault=newVault(library.key,files);
+    const controller=new AbortController();
+    const run={game,button,controller,vault,stage};
+    currentGame=run;
+    $('library-status').textContent='';
+    $('family-room').classList.add('in-game');
+    $('family-back').hidden=false;
+    defaultButton.hidden=false;
+    defaultButton.disabled=true;
+    $('family-default-more').hidden=library.tokens.size<2;
+    defaultChoice.disabled=true;
+    updateDefaultButton();
+    $('family-lobby').hidden=true;
+    $('family-stage').hidden=false;
+    $('family-stage').replaceChildren(stage);
+    $('family-back').focus();
+    try{
+      if(game.kind==='web'){
+        const cleanup=await window.FamilyWebGame.open({game,vault,stage,root,signal:controller.signal});
+        if(currentGame!==run){if(cleanup) cleanup();return;}
+        run.cleanup=cleanup;
+      } else {
+        window.familyAssets=Object.freeze({ready:vault.ready,load:vault.load});
+        const [html]=await Promise.all([makeDocument(vault,game.entry),vault.load('pearl-voice/card-1.mp3')]);
+        if(currentGame!==run) return;
+        await mount(html,run);
+      }
+      if(currentGame!==run) return;
+      loading.remove();
+      defaultButton.disabled=false;
+      defaultChoice.disabled=false;
+    } catch{
+      if(currentGame!==run) return;
+      if(library.tokens.get(game.id)===readDefault()) writeDefault(null);
+      showLobby();
+      $('library-status').textContent='游戏没能打开，点封面可以再试一次。';
+    }
+  }
+
+  function gameCard(game,session){
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='game-card';
+    button.dataset.gameId=game.id;
+    button.setAttribute('aria-label','开始玩：'+game.title);
+    const art=document.createElement('span');
+    art.className='card-art';
+    art.setAttribute('aria-hidden','true');
+    const paths=[game.cover,...(game.art || [])];
+    paths.forEach((name,i)=>{
+      if(!name || !session.files[name]) return;
+      const image=new Image();
+      image.alt='';
+      image.draggable=false;
+      image.className=i===0?'cover-image':'cover-layer layer-'+i;
+      session.vault.load(name).then(url=>{
+        if(library!==session) return;
+        image.src=url;
+        art.append(image);
+      }).catch(()=>{ /* The card remains playable if only an illustration fails to load. */ });
+    });
+    const caption=document.createElement('span');
+    caption.className='card-caption';
+    const copy=document.createElement('span');
+    copy.className='card-copy';
+    const title=document.createElement('strong');
+    title.textContent=game.title;
+    const description=document.createElement('span');
+    description.textContent=game.description || '';
+    copy.append(title,description);
+    const play=document.createElement('span');
+    play.className='card-play';
+    play.textContent='开始玩';
+    caption.append(copy,play);
+    button.append(art,caption);
+    button.addEventListener('click',()=>launch(game,button));
+    return button;
   }
   async function unlock(key,cfg,fromDevice){
     let manifest;
@@ -167,17 +325,25 @@
       return;
     }
     password.value='';
-    status.textContent='正在打开游戏…';
-    const vault=newVault(key,manifest.files);
-    currentVault=vault;
-    window.familyAssets=Object.freeze({ready:vault.ready,load:vault.load});
-    const html=await makeDocument(vault);
-    // Only the first card is warmed on entry. Further recordings are decrypted on demand.
-    if(vault.files['pearl-voice/card-1.mp3']) await vault.load('pearl-voice/card-1.mp3');
-    // Give the canvas a real viewport while the game initializes.
+    if(!Array.isArray(manifest.games) || !manifest.games.length) throw new Error('Game library missing');
+    const tokens=new Map(await Promise.all(manifest.games.map(async game=>{
+      const digest=await crypto.subtle.digest('SHA-256',encoder.encode('family-game-default:'+game.id));
+      return [game.id,btoa(String.fromCharCode(...new Uint8Array(digest)))];
+    })));
+    const session={key,files:manifest.files,vault:newVault(key,manifest.files),tokens};
+    library=session;
+    const cards=manifest.games.map(game=>gameCard(game,session));
+    $('family-library').replaceChildren(...cards);
+    defaultChoice.replaceChildren(new Option('每次先看大厅',''),...manifest.games.map(game=>new Option(game.title,game.id)));
     $('family-room').hidden=false;
     $('family-gate').hidden=true;
-    await mount(html);
+    const preferred=readDefault();
+    const index=preferred ? manifest.games.findIndex(game=>tokens.get(game.id)===preferred) : -1;
+    if(index>=0) launch(manifest.games[index],cards[index]);
+    else{
+      if(preferred) writeDefault(null);
+      showLobby();
+    }
     let note='';
     if(!fromDevice){
       try{
@@ -195,8 +361,8 @@
     $('family-lock').disabled=yes;
   }
   function reportError(){
-    closeGame();
-    status.textContent='游戏加载失败，请检查网络后重试。';
+    lockRoom();
+    status.textContent='大厅加载失败，请检查网络后重试。';
   }
   $('family-form').addEventListener('submit',async e=>{
     e.preventDefault();
@@ -212,10 +378,22 @@
     }catch{reportError();}
     finally{busy(false);}
   });
+  defaultButton.addEventListener('click',()=>{
+    if(!currentGame || defaultButton.disabled) return;
+    const token=library.tokens.get(currentGame.game.id);
+    savePreference(token===readDefault()?null:token);
+  });
+  defaultChoice.addEventListener('change',()=>{
+    if(currentGame && !defaultChoice.disabled) savePreference(library.tokens.get(defaultChoice.value) || null);
+  });
+  window.addEventListener('storage',event=>{
+    if(currentGame && (event.key===preferenceKey || event.key===null)) updateDefaultButton();
+  });
+  $('family-back').addEventListener('click',showLobby);
   $('family-lock').addEventListener('click',async()=>{
     if(working) return;
     busy(true);
-    closeGame();
+    lockRoom();
     $('family-remember').checked=false;
     password.value='';
     try{
@@ -232,7 +410,7 @@
       const cfg=await getConfig();
       const key=await deviceKey('get',cfg.salt).catch(()=>null);
       if(key){
-        status.textContent='正在打开游戏…';
+        status.textContent='正在打开游戏大厅…';
         await unlock(key,cfg,true);
       }
     }catch{reportError();}
