@@ -129,7 +129,11 @@
   }
   function closeGame(){
     const frame=$('family-game');
-    if(frame) frame.remove();
+    if(frame){
+      const voice=frame.contentWindow && frame.contentWindow.ElementVoice;
+      if(voice && typeof voice.dispose==='function') voice.dispose();
+      frame.remove();
+    }
     delete window.familyAssets;
     if(currentVault) currentVault.dispose();
     currentVault=null;
