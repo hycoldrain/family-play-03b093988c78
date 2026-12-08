@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#104d57">
+  <title>家庭游戏室</title>
+  <link rel="stylesheet" href="./gate.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main id="family-gate">
+    <form id="family-form">
+      <div class="pearl" aria-hidden="true"></div>
+      <h1>家庭游戏室</h1>
+      <label class="field-label" for="family-password">家庭口令</label>
+      <input type="password" id="family-password" required autocomplete="current-password" autocapitalize="none" spellcheck="false">
+      <label class="remember"><input type="checkbox" id="family-remember">在这台设备上记住我</label>
+      <button id="family-enter" type="submit">进入游戏</button>
+      <p id="family-status" role="status" aria-live="polite"></p>
+      <noscript>请在支持 JavaScript 的浏览器中打开此页面。</noscript>
+    </form>
+  </main>
+  <section id="family-room" hidden>
+    <div class="room-bar"><span id="family-device-note" role="status"></span><button type="button" id="family-lock">退出并锁定</button></div>
+    <div id="family-stage"></div>
+  </section>
+</body>
+</html>
