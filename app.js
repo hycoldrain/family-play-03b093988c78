@@ -14,6 +14,8 @@
   let working = false;
   let savedStore;
   let config;
+  let selectedDownload = null;
+  let viewStamp = 0;
 
   function rememberedStore() {
     if (!savedStore) savedStore = new Promise((resolve,reject) => {
@@ -71,7 +73,25 @@
     return crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(data,0,12),additionalData:encoder.encode(name)},
       key,new Uint8Array(data,12));
   }
-  function newVault(key, files) {
+  async function fetchAsset(blob) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 40000);
+    try {
+      return await (await requestFile('vault/'+blob,{signal:controller.signal})).arrayBuffer();
+    } finally { clearTimeout(timer); }
+  }
+  function gameFiles(game, files) {
+    const prefix = game.kind === 'web' ? 'games/'+game.id+'/' : '';
+    const art = new Set([game.cover,...(game.art || [])]);
+    return Object.fromEntries(Object.entries(files).filter(([name]) =>
+      art.has(name) || (prefix ? name.startsWith(prefix) : !name.startsWith('games/'))));
+  }
+  function decodeAsset(key, name, data) {
+    if(data.byteLength<28) throw new Error('incomplete download');
+    return crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(data,0,12),additionalData:encoder.encode(name)},
+      key,new Uint8Array(data,12));
+  }
+  function newVault(key, files, assets) {
     const urls=new Map(), inflight=new Map();
     const controller=new AbortController();
     function record(name){
@@ -80,7 +100,11 @@
     }
     async function bytes(name){
       const item=record(name);
-      return decryptFile(key,item.blob,name,controller.signal);
+      if(controller.signal.aborted) throw new DOMException('Closed','AbortError');
+      if(!/^[a-f\d]+\.bin$/i.test(item.blob)) throw new Error('invalid resource identifier');
+      const result = await assets.read(item.blob, name, data => decodeAsset(key,name,data));
+      if(controller.signal.aborted) throw new DOMException('Closed','AbortError');
+      return result;
     }
     function objectUrl(name,body,mime){
       if(controller.signal.aborted) throw new Error('locked');
@@ -175,7 +199,9 @@
     updateDefaultButton();
   }
   function lockRoom(){
+    closeSettings();
     stopGame();
+    $('family-game-settings').hidden=true;
     if(library) library.vault.dispose();
     library=null;
     $('family-library').replaceChildren();
@@ -210,6 +236,7 @@
   }
 
   function showLobby(){
+    $('family-game-settings').hidden=true;
     const last=currentGame && currentGame.button;
     stopGame();
     $('family-room').classList.remove('in-game');
@@ -223,11 +250,7 @@
   }
   async function launch(game,button){
     if(currentGame || !library) return;
-    const files={};
-    const prefix=game.kind==='web'?'games/'+game.id+'/':'';
-    for(const [name,item] of Object.entries(library.files)){
-      if(prefix ? name.startsWith(prefix) : !name.startsWith('games/')) files[name]=item;
-    }
+    const files=gameFiles(game,library.files);
     const stage=document.createElement('div');
     stage.className='active-stage';
     const loading=document.createElement('p');
@@ -235,13 +258,14 @@
     loading.setAttribute('role','status');
     loading.textContent='正在打开游戏…';
     stage.append(loading);
-    const vault=newVault(library.key,files);
+    const vault=newVault(library.key,files,library.assets);
     const controller=new AbortController();
     const run={game,button,controller,vault,stage};
     currentGame=run;
     $('library-status').textContent='';
     $('family-room').classList.add('in-game');
     $('family-back').hidden=false;
+    $('family-game-settings').hidden=false;
     defaultButton.hidden=false;
     defaultButton.disabled=true;
     $('family-default-more').hidden=library.tokens.size<2;
@@ -274,6 +298,77 @@
     }
   }
 
+  const settings = $('offline-settings');
+  function closeSettings() {
+    selectedDownload=null;
+    ++viewStamp;
+    if (settings.open) {
+      if (typeof settings.close==='function') settings.close();
+      else settings.removeAttribute('open');
+    }
+  }
+  async function paintDownload() {
+    const view = selectedDownload;
+    if (!view) return;
+    const stamp = ++viewStamp;
+    const {files, session, game}=view;
+    const done = (await Promise.all(files.map(([,file])=>session.assets.has(file.blob)))).filter(Boolean).length;
+    const available = await session.assets.available();
+    if (stamp!==viewStamp || selectedDownload!==view) return;
+    const total = files.length;
+    const percent=total?Math.floor(done*100/total):0;
+    const active=session.downloads.has(game.id);
+    $('offline-progress').value=percent;
+    $('offline-status').textContent=!available ? '这个浏览器不能保存下载，仍可在线玩。' :
+      percent===100 ? '100% · '+done+' / '+total+' 个资源已保存在本机' :
+      percent+'% · '+done+' / '+total+' 个资源'+(active?' · 下载中…':
+        session.failures.has(game.id)?' · 有资源未保存，可重试':'');
+    $('offline-download').disabled=active || !available || !total || percent===100;
+    $('offline-download').textContent=percent===100?'已下载':active?'下载中…':done?'继续下载':'下载全部资源';
+  }
+  function showSettings(game,session) {
+    selectedDownload={game,session,files:Object.entries(gameFiles(game,session.files))};
+    $('offline-heading').textContent=game.title+' · 下载设置';
+    $('offline-progress').value=0;
+    $('offline-status').textContent='正在检查本机资源…';
+    $('offline-download').disabled=true;
+    if (!settings.open) {
+      if (typeof settings.showModal==='function') settings.showModal();
+      else settings.setAttribute('open','');
+    }
+    paintDownload();
+  }
+  $('offline-close').addEventListener('click',closeSettings);
+  settings.addEventListener('close',()=>{ if (!settings.open) { selectedDownload=null; ++viewStamp; } });
+  $('offline-download').addEventListener('click',async ()=>{
+    const view=selectedDownload;
+    if(!view) return;
+    const {game,files,session}=view;
+    if(session.downloads.has(game.id)) return;
+    session.downloads.add(game.id);
+    session.failures.delete(game.id);
+    paintDownload();
+    let cursor=0, failed=false;
+    async function downloadNext() {
+      while(library===session && cursor<files.length) {
+        const [name,file]=files[cursor++];
+        if(await session.assets.has(file.blob)) continue;
+        try {
+          await session.vault.bytes(name);
+          if(!await session.assets.has(file.blob)) failed=true;
+        } catch { failed=true; }
+      }
+    }
+    try { await Promise.all([downloadNext(),downloadNext(),downloadNext()]); }
+    finally {
+      session.downloads.delete(game.id);
+      if(failed) session.failures.add(game.id);
+      paintDownload();
+    }
+  });
+  $('family-game-settings').addEventListener('click',()=>{
+    if(library && currentGame) showSettings(currentGame.game,library);
+  });
   function gameCard(game,session){
     const button=document.createElement('button');
     button.type='button';
@@ -311,7 +406,16 @@
     caption.append(copy,play);
     button.append(art,caption);
     button.addEventListener('click',()=>launch(game,button));
-    return button;
+    const tile=document.createElement('div');
+    tile.className='game-tile';
+    const options=document.createElement('button');
+    options.type='button';
+    options.className='game-options';
+    options.textContent='↓ 下载设置';
+    options.setAttribute('aria-label',game.title+'：下载设置');
+    options.addEventListener('click',()=>showSettings(game,session));
+    tile.append(button,options);
+    return tile;
   }
   async function unlock(key,cfg,fromDevice){
     let manifest;
@@ -330,7 +434,13 @@
       const digest=await crypto.subtle.digest('SHA-256',encoder.encode('family-game-default:'+game.id));
       return [game.id,btoa(String.fromCharCode(...new Uint8Array(digest)))];
     })));
-    const session={key,files:manifest.files,vault:newVault(key,manifest.files),tokens};
+    const assets=window.FamilyAssetCache.open(root,cfg.salt,fetchAsset);
+    const session={key,files:manifest.files,assets,vault:newVault(key,manifest.files,assets),tokens,downloads:new Set(),failures:new Set()};
+    let repaintTimer;
+    assets.notify.addEventListener('saved',()=>{
+      if(selectedDownload?.session!==session || repaintTimer) return;
+      repaintTimer=setTimeout(()=>{repaintTimer=null;paintDownload();},150);
+    });
     library=session;
     const cards=manifest.games.map(game=>gameCard(game,session));
     $('family-library').replaceChildren(...cards);
@@ -339,7 +449,7 @@
     $('family-gate').hidden=true;
     const preferred=readDefault();
     const index=preferred ? manifest.games.findIndex(game=>tokens.get(game.id)===preferred) : -1;
-    if(index>=0) launch(manifest.games[index],cards[index]);
+    if(index>=0) launch(manifest.games[index],cards[index].querySelector('.game-card'));
     else{
       if(preferred) writeDefault(null);
       showLobby();
