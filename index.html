@@ -6,11 +6,16 @@
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#104d57">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>家庭游戏室</title>
+  <link rel="manifest" href="./family.webmanifest?v=1">
   <link rel="stylesheet" href="./gate.css?v=3">
-  <script src="./web-game.js?v=3" defer></script>
-  <script src="./asset-cache.js?v=3" defer></script>
-  <script src="./app.js?v=4" defer></script>
+  <script src="./shell.js?v=1" defer></script>
+  <script src="./web-game.js?v=4" defer></script>
+  <script src="./asset-cache.js?v=4" defer></script>
+  <script src="./offline-library.js?v=1" defer></script>
+  <script src="./app.js?v=5" defer></script>
 </head>
 <body>
   <main id="family-gate">
@@ -53,7 +58,7 @@
   <dialog id="offline-settings" aria-labelledby="offline-heading">
     <div class="offline-panel">
       <h2 id="offline-heading">下载设置</h2>
-      <p>封面、语音和游戏文件会保存在这台设备。也可以边玩边下。</p>
+      <p>打开游戏后会自动下载。显示「可离线打开」后，关掉游戏也能从主屏幕再进来。</p>
       <progress id="offline-progress" max="100" value="0" aria-label="资源下载总进度"></progress>
       <p id="offline-status" role="status" aria-live="polite">正在检查本机资源…</p>
       <div class="offline-actions">

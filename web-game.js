@@ -38,7 +38,9 @@
 
   async function activeWorker() {
     if (!navigator.serviceWorker) throw new Error('当前浏览器不支持独立网页游戏。');
-    const registration = await navigator.serviceWorker.register(workerURL.href, {scope:scope.href});
+    const previous = await navigator.serviceWorker.getRegistration(scope.href);
+    const registration = previous?.scope === scope.href && previous.active?.scriptURL === workerURL.href
+      ? previous : await navigator.serviceWorker.register(workerURL.href, {scope:scope.href});
     const worker = registration.active || registration.installing || registration.waiting;
     if (!worker) throw new Error('游戏载入器未就绪。');
     if (worker.state !== 'activated') await new Promise((resolve, reject) => {
@@ -116,5 +118,5 @@
       return cleanup;
     } catch (error) {cleanup(); throw error;}
   }
-  window.FamilyWebGame = Object.freeze({open});
+  window.FamilyWebGame = Object.freeze({open,prepare:activeWorker});
 })();

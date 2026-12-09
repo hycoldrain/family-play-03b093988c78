@@ -38,7 +38,8 @@
       return false;
     }
     function read(blob,name,decode) {
-      if (!pending.has(name)) {
+      const id=blob+':'+name;
+      if (!pending.has(id)) {
         const task=(async()=>{
           const [db,cache]=await Promise.all([opening,legacy]);
           const saved=db && await operate(db,'readonly',store=>store.get(blob)).catch(()=>null);
@@ -55,10 +56,10 @@
           const bytes=await decode(encrypted);
           if(await persist(db,cache,blob,encrypted)) notify.dispatchEvent(new Event('saved'));
           return bytes;
-        })().finally(()=>pending.delete(name));
-        pending.set(name,task);
+        })().finally(()=>pending.delete(id));
+        pending.set(id,task);
       }
-      return pending.get(name);
+      return pending.get(id);
     }
     return {read,inventory,available:()=>Promise.all([opening,legacy]).then(([db,cache])=>Boolean(db||cache)),notify};
   }

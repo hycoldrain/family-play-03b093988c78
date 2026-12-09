@@ -1,0 +1,11 @@
+{
+  "name": "家庭游戏室",
+  "short_name": "家庭游戏室",
+  "lang": "zh-CN",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#104d57",
+  "background_color": "#104d57"
+}

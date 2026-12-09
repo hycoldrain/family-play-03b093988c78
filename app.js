@@ -13,7 +13,8 @@
   let currentGame = null;
   let working = false;
   let savedStore;
-  let config;
+  const offline = window.FamilyOfflineLibrary.open(root);
+  let entryRelease;
   let selectedDownload = null;
   let viewStamp = 0;
 
@@ -44,18 +45,33 @@
       tx.onerror=tx.onabort=()=>reject(tx.error || new Error('storage unavailable'));
     });
   }
-  async function requestFile(relative, options) {
-    const response=await fetch(new URL(relative,root), options);
-    if (!response.ok) throw new Error('resource unavailable');
-    return response;
+  async function readFile(relative,options={},timeout=12000) {
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),timeout);
+    try {
+      const response=await fetch(new URL(relative,root),{...options,signal:controller.signal});
+      if (!response.ok) throw new Error('resource unavailable');
+      return await response.arrayBuffer();
+    } finally {clearTimeout(timer);}
   }
-  async function getConfig() {
-    if(config) return config;
-    const data=await (await requestFile('config.json',{cache:'no-store'})).json();
+  async function readConfig() {
+    const data=JSON.parse(decoder.decode(await readFile('config.json',{cache:'no-store'})));
     if(data.v!==1 || data.iterations!==600000 || !/^[a-f\d]+\.bin$/i.test(data.manifest) ||
        typeof data.salt!=='string' || atob(data.salt).length!==16) throw new Error('configuration invalid');
-    config=data;
     return data;
+  }
+  function sameRelease(a,b) {
+    return !!a && !!b && a.manifest===b.manifest && a.salt===b.salt && a.iterations===b.iterations;
+  }
+  async function networkRelease(cfg) {
+    const encrypted=await readFile('vault/'+cfg.manifest,{cache:'no-store'});
+    return {config:cfg,encrypted,ready:[]};
+  }
+  async function getEntryRelease() {
+    if(entryRelease) return entryRelease;
+    const saved=await offline.load().catch(()=>null);
+    entryRelease=saved || await networkRelease(await readConfig());
+    return entryRelease;
   }
   function supported() {
     return window.isSecureContext && window.crypto && window.crypto.subtle;
@@ -66,19 +82,14 @@
     return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',iterations:cfg.iterations,salt},
       material,{name:'AES-GCM',length:256},false,['decrypt']);
   }
-  async function decryptFile(key,blob,name,signal) {
-    if(!/^[a-f\d]+\.bin$/i.test(blob)) throw new Error('invalid resource identifier');
-    const data=await (await requestFile('vault/'+blob,{signal})).arrayBuffer();
-    if(data.byteLength<28) throw new Error('incomplete download');
-    return crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(data,0,12),additionalData:encoder.encode(name)},
-      key,new Uint8Array(data,12));
+  async function openManifest(key,release) {
+    const bytes=await decodeAsset(key,'manifest-v1',release.encrypted);
+    const manifest=JSON.parse(decoder.decode(bytes));
+    if(!Array.isArray(manifest.games) || !manifest.games.length || !manifest.files) throw new Error('Game library missing');
+    return manifest;
   }
-  async function fetchAsset(blob) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 40000);
-    try {
-      return await (await requestFile('vault/'+blob,{signal:controller.signal})).arrayBuffer();
-    } finally { clearTimeout(timer); }
+  function fetchAsset(blob) {
+    return readFile('vault/'+blob,{},40000);
   }
   function gameFiles(game, files) {
     const prefix = game.kind === 'web' ? 'games/'+game.id+'/' : '';
@@ -290,11 +301,11 @@
       loading.remove();
       defaultButton.disabled=false;
       defaultChoice.disabled=false;
+      prepareOffline(library,game);
     } catch{
       if(currentGame!==run) return;
-      if(library.tokens.get(game.id)===readDefault()) writeDefault(null);
       showLobby();
-      $('library-status').textContent='游戏没能打开，点封面可以再试一次。';
+      $('library-status').textContent='游戏暂时打不开。如果这台设备还没下载完成，请联网后再试。';
     }
   }
 
@@ -317,15 +328,19 @@
     const available = await session.assets.available();
     if (stamp!==viewStamp || selectedDownload!==view) return;
     const total = files.length;
-    const percent=total?Math.floor(done*100/total):0;
-    const active=session.downloads.has(game.id);
+    const complete=session.shellReady && session.ready.has(session.tokens.get(game.id)) && (done===total || session.newVersion);
+    const percent=complete?100:Math.min(99,total?Math.floor(done*100/total):0);
+    const active=!!session.preparing && session.wanted.has(game.id);
     $('offline-progress').value=percent;
+    const retryUpdate=complete && !!session.issue && !active;
     $('offline-status').textContent=!available ? '这个浏览器不能保存下载，仍可在线玩。' :
-      percent===100 ? '100% · '+done+' / '+total+' 个资源已保存在本机' :
-      percent+'% · '+done+' / '+total+' 个资源'+(active?' · 下载中…':
-        session.failures.has(game.id)?' · 有资源未保存，可重试':'');
-    $('offline-download').disabled=active || !available || !total || percent===100;
-    $('offline-download').textContent=percent===100?'已下载':active?'下载中…':done?'继续下载':'下载全部资源';
+      complete ? '可离线打开 · 100%'+(session.newVersion?' · 新版已备好，下次打开时使用':
+        retryUpdate?' · 更新未完成，当前版本仍可游玩':' · 已保存在这台设备') :
+      session.issue && !active ? session.issue :
+      done===total ? '正在准备离线入口…' :
+      percent+'% · '+done+' / '+total+' 个资源'+(active?' · 下载中…':'');
+    $('offline-download').disabled=active || !available || !total || (complete && !retryUpdate);
+    $('offline-download').textContent=retryUpdate?'重试更新':complete?'已下载':active?'下载中…':done?'继续下载':'下载全部资源';
   }
   function showSettings(game,session) {
     selectedDownload={game,session,files:Object.entries(gameFiles(game,session.files))};
@@ -341,34 +356,74 @@
   }
   $('offline-close').addEventListener('click',closeSettings);
   settings.addEventListener('close',()=>{ if (!settings.open) { selectedDownload=null; ++viewStamp; } });
-  $('offline-download').addEventListener('click',async ()=>{
-    const view=selectedDownload;
-    if(!view) return;
-    const {game,files,session}=view;
-    if(session.downloads.has(game.id)) return;
-    session.downloads.add(game.id);
-    session.failures.delete(game.id);
-    paintDownload();
-    let cursor=0, failed=false;
-    const present=await session.assets.inventory();
-    async function downloadNext() {
-      while(library===session && cursor<files.length) {
-        const [name,file]=files[cursor++];
-        if(present.has(file.blob)) continue;
+  async function gameTokens(games) {
+    return new Map(await Promise.all(games.map(async game=>{
+      const digest=await crypto.subtle.digest('SHA-256',encoder.encode('family-game-default:'+game.id));
+      return [game.id,btoa(String.fromCharCode(...new Uint8Array(digest)))];
+    })));
+  }
+
+  async function stageRelease(session,checkOnline) {
+    // Read the committed release before contacting the server. Another tab can finish
+    // a newer download while this one is waiting for the network.
+    const base=await offline.load();
+    let release=base || session.release;
+    if(checkOnline && navigator.onLine!==false) {
+      const latest=await readConfig();
+      if(!sameRelease(latest,release.config)) release=await networkRelease(latest);
+    }
+    if(release.config.salt!==session.release.config.salt) throw new Error('Family key changed');
+    const isPlayingVersion=sameRelease(session.release.config,release.config);
+    const manifest=isPlayingVersion?session.manifest:await openManifest(session.key,release);
+    const tokens=isPlayingVersion?session.tokens:await gameTokens(manifest.games);
+    const games=new Map(manifest.games.map(game=>[tokens.get(game.id),gameFiles(game,manifest.files)]));
+    const include=Array.from(session.wanted,id=>tokens.get(id)).filter(Boolean);
+    if(!include.length && !base?.ready.length) return;
+    const required=new Set([...include,...(base?.ready || [])]);
+    if(manifest.games.some(g=>g.kind==='web' && required.has(tokens.get(g.id)))) {
+      await window.FamilyWebGame.prepare();
+    }
+    const isCurrent=()=>library===session;
+    const snapshot=await offline.stage({
+      base,config:release.config,encrypted:release.encrypted,games,include,isCurrent,
+      inventory:session.assets.inventory,
+      read:(name,file)=>session.assets.read(file.blob,name,data=>decodeAsset(session.key,name,data))
+    });
+    if(!isCurrent()) return;
+    session.ready=new Set(snapshot.ready);
+    session.newVersion=!sameRelease(session.release.config,snapshot.config);
+    session.shellReady=await window.FamilyShell.ready();
+    if(!session.shellReady) session.issue='离线入口尚未保存，请联网后在这里重试。';
+  }
+
+  function prepareOffline(session,game,checkOnline=false) {
+    const additional=game && !session.wanted.has(game.id);
+    if(game) session.wanted.add(game.id);
+    session.checkOnline ||= checkOnline;
+    if(session.preparing) {
+      if(additional || checkOnline) session.repeat=true;
+      return;
+    }
+    session.issue='';
+    session.preparing=(async ()=>{
+      do {
+        session.repeat=false;
+        const check=session.checkOnline;
+        session.checkOnline=false;
         try {
-          await session.vault.bytes(name);
-        } catch { failed=true; }
-      }
-    }
-    try {
-      await Promise.all([downloadNext(),downloadNext(),downloadNext()]);
-      const results=await session.assets.inventory();
-      if(files.some(([,file])=>!results.has(file.blob))) failed=true;
-    } finally {
-      session.downloads.delete(game.id);
-      if(failed) session.failures.add(game.id);
-      paintDownload();
-    }
+          await stageRelease(session,check);
+        } catch {
+          session.issue='离线准备未完成，请检查网络和设备存储后重试。';
+        }
+      } while(session.repeat && library===session);
+    })().finally(()=>{
+      session.preparing=null;
+      if(library===session) paintDownload();
+    });
+    paintDownload();
+  }
+  $('offline-download').addEventListener('click',()=>{
+    if(selectedDownload) prepareOffline(selectedDownload.session,selectedDownload.game,true);
   });
   $('family-game-settings').addEventListener('click',()=>{
     if(library && currentGame) showSettings(currentGame.game,library);
@@ -421,25 +476,27 @@
     tile.append(button,options);
     return tile;
   }
-  async function unlock(key,cfg,fromDevice){
+  async function unlock(key,release,fromDevice){
+    const cfg=release.config;
     let manifest;
     try{
-      manifest=JSON.parse(decoder.decode(await decryptFile(key,cfg.manifest,'manifest-v1')));
+      manifest=await openManifest(key,release);
     }catch(e){
+      entryRelease=null;
       if(e.name!=='OperationError') throw e;
-      if(fromDevice) await deviceKey('clear').catch(()=>{});
-      status.textContent=fromDevice?'请重新输入家庭口令。':'口令不对，请检查字母、数字和短横线。';
+      status.textContent=fromDevice?'解锁未成功，请重试或输入家庭口令。':'口令不对，请检查字母、数字和短横线。';
       password.focus();
       return;
     }
     password.value='';
-    if(!Array.isArray(manifest.games) || !manifest.games.length) throw new Error('Game library missing');
-    const tokens=new Map(await Promise.all(manifest.games.map(async game=>{
-      const digest=await crypto.subtle.digest('SHA-256',encoder.encode('family-game-default:'+game.id));
-      return [game.id,btoa(String.fromCharCode(...new Uint8Array(digest)))];
-    })));
+    const tokens=await gameTokens(manifest.games);
     const assets=window.FamilyAssetCache.open(root,cfg.salt,fetchAsset);
-    const session={key,files:manifest.files,assets,vault:newVault(key,manifest.files,assets),tokens,downloads:new Set(),failures:new Set()};
+    const session={key,release,manifest,files:manifest.files,assets,vault:newVault(key,manifest.files,assets),
+      tokens,wanted:new Set(),ready:new Set(release.ready),shellReady:false};
+    window.FamilyShell.ready().then(available=>{
+      session.shellReady=available;
+      if(library===session) paintDownload();
+    });
     let repaintTimer;
     assets.notify.addEventListener('saved',()=>{
       if(selectedDownload?.session!==session || repaintTimer) return;
@@ -458,6 +515,8 @@
       if(preferred) writeDefault(null);
       showLobby();
     }
+    // A family with one game can finish the first download from the lobby.
+    prepareOffline(session,manifest.games.length===1?manifest.games[0]:null,release.ready.length>0);
     let note='';
     if(!fromDevice){
       try{
@@ -476,7 +535,7 @@
   }
   function reportError(){
     lockRoom();
-    status.textContent='大厅加载失败，请检查网络后重试。';
+    status.textContent='暂时打不开大厅。首次准备或本机资料已清除时，请联网再打开。';
   }
   $('family-form').addEventListener('submit',async e=>{
     e.preventDefault();
@@ -487,8 +546,8 @@
     busy(true);
     status.textContent='正在核对口令…';
     try{
-      const cfg=await getConfig();
-      await unlock(await deriveKey(phrase,cfg),cfg,false);
+      const release=await getEntryRelease();
+      await unlock(await deriveKey(phrase,release.config),release,false);
     }catch{reportError();}
     finally{busy(false);}
   });
@@ -508,6 +567,7 @@
     if(working) return;
     busy(true);
     lockRoom();
+    entryRelease=null;
     $('family-remember').checked=false;
     password.value='';
     try{
@@ -517,17 +577,24 @@
       status.textContent='已关闭游戏。如曾记住这台设备，请清除此站点数据以忘记口令。';
     }finally{busy(false);}
   });
-  (async()=>{
-    if(!supported()) return;
+  async function enterWithDeviceKey() {
+    if(!supported() || working || library) return;
     busy(true);
     try{
-      const cfg=await getConfig();
-      const key=await deviceKey('get',cfg.salt).catch(()=>null);
-      if(key){
-        status.textContent='正在打开游戏大厅…';
-        await unlock(key,cfg,true);
-      }
+      const release=await getEntryRelease();
+      const key=await deviceKey('get',release.config.salt).catch(()=>null);
+      if(key){status.textContent='正在打开游戏大厅…';await unlock(key,release,true);}
     }catch{reportError();}
     finally{busy(false);}
-  })();
+  }
+  function checkOnReturn() {
+    if(navigator.onLine===false) return;
+    window.FamilyShell.update().catch(()=>{});
+    if(library) prepareOffline(library,null,true);
+    else enterWithDeviceKey();
+  }
+  window.addEventListener('online',checkOnReturn);
+  window.addEventListener('pageshow',e=>{if(e.persisted) checkOnReturn();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden) checkOnReturn();});
+  enterWithDeviceKey();
 })();
