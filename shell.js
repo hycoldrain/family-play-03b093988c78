@@ -4,6 +4,29 @@
   const workerURL = new URL('lobby-worker.js', root).href;
   let registering;
   let checking;
+  let watched;
+  let replaced = false;
+  let controller = navigator.serviceWorker?.controller;
+
+  function changed() {
+    window.dispatchEvent(new Event('family-shell-update'));
+  }
+  navigator.serviceWorker?.addEventListener('controllerchange', () => {
+    const next = navigator.serviceWorker.controller;
+    if (controller && next && next !== controller) replaced = true;
+    controller = next;
+    changed();
+  });
+
+  function watch(reg) {
+    if (reg !== watched) {
+      watched = reg;
+      const observe = () => reg.installing?.addEventListener('statechange', changed);
+      reg.addEventListener('updatefound', observe);
+      observe();
+    }
+    return reg;
+  }
 
   function registration() {
     if (!registering) registering = (async () => {
@@ -12,13 +35,12 @@
       if (existing?.scope === root.href && [existing.active, existing.installing, existing.waiting]
         .some(worker => worker?.scriptURL === workerURL)) return existing;
       return container.register(workerURL, {scope:root.href, updateViaCache:'none'});
-    })().finally(() => { registering = null; });
+    })().then(watch).finally(() => { registering = null; });
     return registering;
   }
 
-  function activated(worker) {
+  function activated(worker, allowWaiting = false) {
     if (!worker || worker.scriptURL !== workerURL) return Promise.resolve(false);
-    if (worker.state === 'activated') return Promise.resolve(true);
     return new Promise(resolve => {
       const timer = setTimeout(() => finish(false), 30000);
       function finish(ok) {
@@ -27,7 +49,7 @@
         resolve(ok);
       }
       function change() {
-        if (worker.state === 'activated') finish(true);
+        if (worker.state === 'activated' || (allowWaiting && worker.state === 'installed')) finish(true);
         if (worker.state === 'redundant') finish(false);
       }
       worker.addEventListener('statechange', change);
@@ -62,11 +84,24 @@
   async function update() {
     try {
       const reg = await registration();
+      if (reg.installing) return await activated(reg.installing, !!reg.active);
       await reg.update();
-      return true;
+      return !reg.installing || await activated(reg.installing, !!reg.active);
     } catch { return false; }
   }
 
-  window.FamilyShell = Object.freeze({ready, update});
+  function pending() {
+    return replaced || watched?.waiting?.state === 'installed';
+  }
+
+  async function restart() {
+    const worker = watched?.waiting;
+    if (worker) {
+      worker.postMessage({type:'family-shell-activate'});
+      if (!await activated(worker)) throw new Error('Lobby update not activated');
+    }
+    location.reload();
+  }
+  window.FamilyShell = Object.freeze({ready, update, pending, restart});
   ready();
 })();

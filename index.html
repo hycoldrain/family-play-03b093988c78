@@ -10,12 +10,12 @@
   <meta name="mobile-web-app-capable" content="yes">
   <title>家庭游戏室</title>
   <link rel="manifest" href="./family.webmanifest?v=1">
-  <link rel="stylesheet" href="./gate.css?v=3">
-  <script src="./shell.js?v=1" defer></script>
+  <link rel="stylesheet" href="./gate.css?v=4">
+  <script src="./shell.js?v=2" defer></script>
   <script src="./web-game.js?v=4" defer></script>
   <script src="./asset-cache.js?v=4" defer></script>
   <script src="./offline-library.js?v=1" defer></script>
-  <script src="./app.js?v=5" defer></script>
+  <script src="./app.js?v=6" defer></script>
 </head>
 <body>
   <main id="family-gate">
@@ -35,6 +35,10 @@
       <span class="room-name"><i aria-hidden="true"></i>家庭游戏室</span>
       <button type="button" id="family-back" hidden>‹ 返回大厅</button>
       <span class="room-space"></span>
+      <div id="update-banner" hidden>
+        <span role="status">更新已就绪</span>
+        <button type="button" id="banner-action">立即重启</button>
+      </div>
       <div class="default-controls">
         <button type="button" id="family-default" aria-pressed="false" title="在这台设备上，下次解锁时直接进入这个游戏" hidden>设为默认游戏</button>
         <label id="family-default-more" title="选择下次打开的游戏" hidden>
@@ -48,7 +52,16 @@
     <span id="family-device-note" role="status"></span>
     <main id="family-lobby" hidden>
       <div class="shelf">
-        <h1 id="library-heading" tabindex="-1">今天想玩什么？</h1>
+        <div class="library-heading-row">
+          <h1 id="library-heading" tabindex="-1">今天想玩什么？</h1>
+          <div class="library-updates">
+            <div>
+              <span id="lobby-update-status" role="status"></span>
+              <span id="lobby-last-checked"></span>
+            </div>
+            <button id="lobby-check" class="check-button" type="button">检查更新</button>
+          </div>
+        </div>
         <div id="family-library"></div>
         <p id="library-status" role="status" aria-live="polite"></p>
       </div>
@@ -57,13 +70,32 @@
   </section>
   <dialog id="offline-settings" aria-labelledby="offline-heading">
     <div class="offline-panel">
-      <h2 id="offline-heading">下载设置</h2>
-      <p>打开游戏后会自动下载。显示「可离线打开」后，关掉游戏也能从主屏幕再进来。</p>
-      <progress id="offline-progress" max="100" value="0" aria-label="资源下载总进度"></progress>
-      <p id="offline-status" role="status" aria-live="polite">正在检查本机资源…</p>
-      <div class="offline-actions">
-        <button type="button" id="offline-close">返回</button>
+      <div class="settings-heading">
+        <h2 id="offline-heading">下载设置</h2>
+        <button type="button" id="offline-close" aria-label="返回">×</button>
+      </div>
+      <div class="version-row">
+        <span>当前版本 <strong id="game-version"></strong></span>
+        <span>发布日期 <time id="game-published"></time></span>
+      </div>
+      <div class="download-section">
+        <div class="offline-line">
+          <strong>离线资源</strong>
+          <span id="offline-status" role="status">正在检查本机资源…</span>
+        </div>
+        <progress id="offline-progress" max="100" value="0" aria-label="资源下载总进度"></progress>
         <button type="button" id="offline-download">下载全部资源</button>
+      </div>
+      <div class="update-section">
+        <div class="update-line">
+          <div>
+            <strong id="update-status" role="status"></strong>
+            <div class="last-check">上次成功检查 <time id="last-checked"></time></div>
+          </div>
+          <button id="check-update" class="check-button" type="button">检查更新</button>
+        </div>
+        <p id="update-detail" hidden></p>
+        <button type="button" id="restart-update" hidden>立即重启</button>
       </div>
     </div>
   </dialog>

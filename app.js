@@ -9,6 +9,7 @@
   const defaultButton = $('family-default');
   const defaultChoice = $('family-default-choice');
   const preferenceKey = 'family-default-v1:'+root.pathname;
+  const checkedKey = 'family-checked-v1:'+root.pathname;
   let library = null;
   let currentGame = null;
   let working = false;
@@ -55,7 +56,9 @@
     } finally {clearTimeout(timer);}
   }
   async function readConfig() {
-    const data=JSON.parse(decoder.decode(await readFile('config.json',{cache:'no-store'})));
+    // Avoid an older edge-cached config reversing a just-completed update.
+    const url='config.json?check='+Date.now();
+    const data=JSON.parse(decoder.decode(await readFile(url,{cache:'no-store'})));
     if(data.v!==1 || data.iterations!==600000 || !/^[a-f\d]+\.bin$/i.test(data.manifest) ||
        typeof data.salt!=='string' || atob(data.salt).length!==16) throw new Error('configuration invalid');
     return data;
@@ -215,6 +218,7 @@
     $('family-game-settings').hidden=true;
     if(library) library.vault.dispose();
     library=null;
+    $('update-banner').hidden=true;
     $('family-library').replaceChildren();
     $('library-status').textContent='';
     $('family-device-note').textContent='';
@@ -256,6 +260,7 @@
     defaultButton.hidden=true;
     $('family-default-more').hidden=true;
     $('family-lobby').hidden=false;
+    paintUpdate();
     if(last && last.isConnected) last.focus();
     else $('library-heading').focus();
   }
@@ -273,6 +278,7 @@
     const controller=new AbortController();
     const run={game,button,controller,vault,stage};
     currentGame=run;
+    paintUpdate();
     $('library-status').textContent='';
     $('family-room').classList.add('in-game');
     $('family-back').hidden=false;
@@ -310,6 +316,98 @@
   }
 
   const settings = $('offline-settings');
+  function previousCheck() {
+    try {
+      const saved=Number(localStorage.getItem(checkedKey));
+      if(saved>0 && Number.isFinite(new Date(saved).getTime())) return saved;
+    } catch {}
+    return 0;
+  }
+  function recordCheck(session) {
+    session.lastChecked=Date.now();
+    try { localStorage.setItem(checkedKey,String(session.lastChecked)); } catch {}
+  }
+  function localTime(stamp) {
+    if(!stamp) return '尚无记录';
+    const d=new Date(stamp);
+    const pad=n=>String(n).padStart(2,'0');
+    return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+
+      pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  }
+  function restartAvailable(session) {
+    return !!session.next || (window.FamilyShell.pending() && !session.checking);
+  }
+  function updateInfo(session) {
+    if(session.restarting) return ['busy','正在重启…'];
+    if(session.restartFailed) return ['error','重启失败，请再试一次'];
+    if(session.checking) return ['busy',session.staging?'正在下载并校验更新…':'正在检查更新…'];
+    if(session.checkIssue) return ['error',session.checkIssue];
+    if(restartAvailable(session)) return ['ready','更新已就绪'];
+    if(navigator.onLine===false) return ['offline','当前离线，联网后自动检查'];
+    if(session.checked) return ['latest','已是最新版本'];
+    return ['idle','等待检查更新'];
+  }
+  function updateDetail(session) {
+    const next=session.next;
+    const changed=next?.games.filter(game=>
+      !session.manifest.games.some(old=>old.id===game.id && old.version===game.version)) || [];
+    const names=changed.map(game=>game.title+(game.version?' '+game.version:''));
+    if(window.FamilyShell.pending() || (next && !names.length)) names.push('游戏大厅');
+    const hint=currentGame?'重启将结束当前游戏，也可以玩完再重启。':'重启后使用新版。';
+    return '本次更新包含'+names.join('、')+'。'+hint;
+  }
+  function paintUpdate() {
+    const session=library;
+    if(!session) return;
+    const [state,message]=updateInfo(session);
+    const ready=restartAvailable(session);
+    const when=localTime(session.lastChecked);
+    $('update-banner').hidden=!ready;
+    $('banner-action').textContent=currentGame?'查看更新':'立即重启';
+    $('banner-action').disabled=!!(session.restarting || (session.checking && !currentGame));
+    const lobbyStatus=$('lobby-update-status');
+    lobbyStatus.dataset.state=state;
+    lobbyStatus.textContent=message;
+    $('lobby-last-checked').textContent='上次成功检查 '+when;
+    for(const id of ['lobby-check','check-update']) {
+      $(id).disabled=!!(session.checking || session.restarting);
+      $(id).textContent=session.checkIssue?'重试检查':'检查更新';
+    }
+    if(!selectedDownload) return;
+    $('update-status').dataset.state=state;
+    $('update-status').textContent=message;
+    $('last-checked').textContent=when;
+    if(session.lastChecked) $('last-checked').dateTime=new Date(session.lastChecked).toISOString();
+    else $('last-checked').removeAttribute('datetime');
+    $('update-detail').hidden=!ready;
+    $('update-detail').textContent=ready?updateDetail(session):'';
+    $('restart-update').hidden=!ready;
+    $('restart-update').disabled=!!(session.checking || session.restarting);
+  }
+  async function restartUpdate() {
+    const session=library;
+    if(!session || !restartAvailable(session) || session.restarting || session.checking) return;
+    session.restarting=true;
+    paintUpdate();
+    try { await window.FamilyShell.restart(); }
+    catch {
+      session.restarting=false;
+      session.restartFailed=true;
+      paintUpdate();
+    }
+  }
+  $('banner-action').addEventListener('click',()=>{
+    if(currentGame) showSettings(currentGame.game,library);
+    else restartUpdate();
+  });
+  $('restart-update').addEventListener('click',restartUpdate);
+  function checkNow() {
+    if(library && !library.checking) prepareOffline(library,null,true);
+  }
+  $('lobby-check').addEventListener('click',checkNow);
+  $('check-update').addEventListener('click',checkNow);
+  window.addEventListener('family-shell-update',paintUpdate);
+  window.addEventListener('offline',paintUpdate);
   function closeSettings() {
     selectedDownload=null;
     ++viewStamp;
@@ -328,26 +426,30 @@
     const available = await session.assets.available();
     if (stamp!==viewStamp || selectedDownload!==view) return;
     const total = files.length;
-    const complete=session.shellReady && session.ready.has(session.tokens.get(game.id)) && (done===total || session.newVersion);
+    const complete=session.shellReady && session.ready.has(session.tokens.get(game.id)) && (done===total || session.next);
     const percent=complete?100:Math.min(99,total?Math.floor(done*100/total):0);
     const active=!!session.preparing && session.wanted.has(game.id);
     $('offline-progress').value=percent;
-    const retryUpdate=complete && !!session.issue && !active;
     $('offline-status').textContent=!available ? '这个浏览器不能保存下载，仍可在线玩。' :
-      complete ? '可离线打开 · 100%'+(session.newVersion?' · 新版已备好，下次打开时使用':
-        retryUpdate?' · 更新未完成，当前版本仍可游玩':' · 已保存在这台设备') :
+      complete ? '可离线打开 · 100%' :
       session.issue && !active ? session.issue :
       done===total ? '正在准备离线入口…' :
       percent+'% · '+done+' / '+total+' 个资源'+(active?' · 下载中…':'');
-    $('offline-download').disabled=active || !available || !total || (complete && !retryUpdate);
-    $('offline-download').textContent=retryUpdate?'重试更新':complete?'已下载':active?'下载中…':done?'继续下载':'下载全部资源';
+    $('offline-download').hidden=!!complete;
+    $('offline-download').disabled=active || !available || !total || !!complete;
+    $('offline-download').textContent=active?'下载中…':done?'继续下载':'下载全部资源';
   }
   function showSettings(game,session) {
     selectedDownload={game,session,files:Object.entries(gameFiles(game,session.files))};
     $('offline-heading').textContent=game.title+' · 下载设置';
+    $('game-version').textContent=game.version || '旧版（未编号）';
+    $('game-published').textContent=game.publishedAt || '暂无记录';
+    $('game-published').dateTime=game.publishedAt || '';
     $('offline-progress').value=0;
     $('offline-status').textContent='正在检查本机资源…';
     $('offline-download').disabled=true;
+    $('offline-download').hidden=true;
+    paintUpdate();
     if (!settings.open) {
       if (typeof settings.showModal==='function') settings.showModal();
       else settings.setAttribute('open','');
@@ -368,7 +470,7 @@
     // a newer download while this one is waiting for the network.
     const base=await offline.load();
     let release=base || session.release;
-    if(checkOnline && navigator.onLine!==false) {
+    if(checkOnline) {
       const latest=await readConfig();
       if(!sameRelease(latest,release.config)) release=await networkRelease(latest);
     }
@@ -378,7 +480,11 @@
     const tokens=isPlayingVersion?session.tokens:await gameTokens(manifest.games);
     const games=new Map(manifest.games.map(game=>[tokens.get(game.id),gameFiles(game,manifest.files)]));
     const include=Array.from(session.wanted,id=>tokens.get(id)).filter(Boolean);
-    if(!include.length && !base?.ready.length) return;
+    if(!include.length && !base?.ready.length && isPlayingVersion) return;
+    if(!isPlayingVersion && checkOnline && !sameRelease(release.config,base?.config)) {
+      session.staging=true;
+      paintUpdate();
+    }
     const required=new Set([...include,...(base?.ready || [])]);
     if(manifest.games.some(g=>g.kind==='web' && required.has(tokens.get(g.id)))) {
       await window.FamilyWebGame.prepare();
@@ -391,7 +497,7 @@
     });
     if(!isCurrent()) return;
     session.ready=new Set(snapshot.ready);
-    session.newVersion=!sameRelease(session.release.config,snapshot.config);
+    session.next=isPlayingVersion?null:manifest;
     session.shellReady=await window.FamilyShell.ready();
     if(!session.shellReady) session.issue='离线入口尚未保存，请联网后在这里重试。';
   }
@@ -400,20 +506,41 @@
     const additional=game && !session.wanted.has(game.id);
     if(game) session.wanted.add(game.id);
     session.checkOnline ||= checkOnline;
+    if(checkOnline) {
+      session.checking=true;
+      session.restartFailed=false;
+      paintUpdate();
+    }
     if(session.preparing) {
       if(additional || checkOnline) session.repeat=true;
       return;
     }
-    session.issue='';
     session.preparing=(async ()=>{
       do {
         session.repeat=false;
         const check=session.checkOnline;
         session.checkOnline=false;
+        session.issue='';
+        const online=check && navigator.onLine!==false;
+        const shell=online && window.FamilyShell.update();
         try {
-          await stageRelease(session,check);
+          await stageRelease(session,online);
+          if(check && library===session) {
+            if(!online) session.checkIssue='当前离线，联网后自动检查';
+            else if(!(await shell) || session.issue) session.checkIssue='大厅更新检查未完成，请重试';
+            else if(library===session) {
+              session.checkIssue='';
+              session.checked=true;
+              recordCheck(session);
+            }
+          }
         } catch {
           session.issue='离线准备未完成，请检查网络和设备存储后重试。';
+          if(check) session.checkIssue=session.staging?'更新未完成，可继续玩当前版本':'检查失败，请联网后重试';
+        } finally {
+          session.staging=false;
+          session.checking=!!session.checkOnline;
+          if(library===session) paintUpdate();
         }
       } while(session.repeat && library===session);
     })().finally(()=>{
@@ -473,7 +600,13 @@
     options.textContent='↓ 下载设置';
     options.setAttribute('aria-label',game.title+'：下载设置');
     options.addEventListener('click',()=>showSettings(game,session));
-    tile.append(button,options);
+    const tools=document.createElement('div');
+    tools.className='game-tools';
+    const version=document.createElement('span');
+    version.className='game-version';
+    version.textContent=game.version?'版本 '+game.version:'旧版（未编号）';
+    tools.append(options,version);
+    tile.append(button,tools);
     return tile;
   }
   async function unlock(key,release,fromDevice){
@@ -492,6 +625,7 @@
     const tokens=await gameTokens(manifest.games);
     const assets=window.FamilyAssetCache.open(root,cfg.salt,fetchAsset);
     const session={key,release,manifest,files:manifest.files,assets,vault:newVault(key,manifest.files,assets),
+      lastChecked:previousCheck(), checked:false, next:null,
       tokens,wanted:new Set(),ready:new Set(release.ready),shellReady:false};
     window.FamilyShell.ready().then(available=>{
       session.shellReady=available;
@@ -516,7 +650,7 @@
       showLobby();
     }
     // A family with one game can finish the first download from the lobby.
-    prepareOffline(session,manifest.games.length===1?manifest.games[0]:null,release.ready.length>0);
+    prepareOffline(session,manifest.games.length===1?manifest.games[0]:null,true);
     let note='';
     if(!fromDevice){
       try{
@@ -589,7 +723,6 @@
   }
   function checkOnReturn() {
     if(navigator.onLine===false) return;
-    window.FamilyShell.update().catch(()=>{});
     if(library) prepareOffline(library,null,true);
     else enterWithDeviceKey();
   }

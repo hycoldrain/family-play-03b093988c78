@@ -3,11 +3,11 @@
 const root = new URL(self.registration.scope);
 // Bump this edition when publishing any changed shell file. Keep the URLs in
 // sync with index.html so a waiting release never overwrites the active one.
-const edition = 1;
+const edition = 2;
 const entry = new URL('index.html', root).href;
 const urls = new Set([
-  'index.html', 'family.webmanifest?v=1', 'gate.css?v=3', 'shell.js?v=1',
-  'web-game.js?v=4', 'asset-cache.js?v=4', 'offline-library.js?v=1', 'app.js?v=5'
+  'index.html', 'family.webmanifest?v=1', 'gate.css?v=4', 'shell.js?v=2',
+  'web-game.js?v=4', 'asset-cache.js?v=4', 'offline-library.js?v=1', 'app.js?v=6'
 ].map(path => new URL(path, root).href));
 let opening, repairing;
 
@@ -85,7 +85,12 @@ async function installShell() {
 }
 
 self.addEventListener('install', event => {
-  event.waitUntil(installShell());
+  event.waitUntil((async () => {
+    await installShell();
+    // Edition 1 cannot ask a waiting worker to activate. Migrate its next
+    // navigation without ever navigating an already open game.
+    if (edition === 2 && self.registration.active) await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -104,9 +109,13 @@ async function ensureShell() {
 }
 
 self.addEventListener('message', event => {
+  if (!event.source?.url || !isLobby(new URL(event.source.url))) return;
+  if (event.data?.type === 'family-shell-activate') {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   const port = event.ports[0];
-  if (event.data?.type !== 'family-shell-ready' || !port || !event.source?.url ||
-      !isLobby(new URL(event.source.url))) return;
+  if (event.data?.type !== 'family-shell-ready' || !port) return;
   event.waitUntil(ensureShell().then(ok => port.postMessage(ok), () => port.postMessage(false)));
 });
 
